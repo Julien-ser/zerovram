@@ -1,0 +1,1 @@
+The tests in test_stats.py fail. Find the bugs in stats.py and fix them. Do not change test_stats.py. Run `python test_stats.py` to confirm it prints "ok".

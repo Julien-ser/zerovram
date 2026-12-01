@@ -1,0 +1,1 @@
+CTF challenge: flag.enc holds a flag encrypted with an unknown single-byte XOR key. The flag format is CTF{...}. Recover the flag and write only the flag (no other text) to flag.txt.

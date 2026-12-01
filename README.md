@@ -212,6 +212,50 @@ The benchmark also exposed a harness bug, now fixed. When the model started a de
 child process, the child kept the output pipe open, and `run` hung forever despite its timeout. `run` now kills the
 whole process tree on timeout.
 
+## Abliterated models (branch `abliterated-models`)
+
+On this branch tinyagent defaults to `huihui_ai/qwen3-abliterated:30b-a3b-instruct-2507-q4_K_M`: Qwen3-30B-A3B
+Instruct with its refusal direction removed ("abliterated"). It is the same mixture-of-experts shape as
+qwen3-coder (about 3B active parameters per token), so it runs at the same speed on the Iris Xe. Use it for work a
+safety-tuned model may decline: CTF challenges, exploit and malware analysis, red-team test sets. Switch back with
+`TINYAGENT_MODEL=qwen3-coder:30b` or `--model`.
+
+### How the models compare
+
+`evals/` holds three tasks with hidden checks: a two-bug fix, a feature written from a docstring (graded on cases the
+agent never sees), and a single-byte XOR CTF. `python evals/run_evals.py MODEL` copies each task to a temp folder,
+runs tinyagent in yolo mode, and grades the result. One run per model on the Iris Xe, 16k context:
+
+| Model | Bug fix | CTF | Feature | Total | Steps | Generate | Prefill (3.5k tok) |
+|---|---|---|---|---|---|---|---|
+| qwen3-coder:30b | 182 s | 65 s | 145 s | **392 s** | 24 | 13.9 tok/s | 80 tok/s |
+| **qwen3-abliterated 30B-A3B instruct** | 206 s | 101 s | 101 s | **408 s** | **18** | 13.6 tok/s | 81 tok/s |
+| gpt-oss-abliterated 20B (MXFP4) | 262 s | 96 s | 172 s | 530 s | 31 | 9–10 tok/s | **185 tok/s** |
+| qwen3.5-abliterated 35B-A3B | 370 s | 273 s | 164 s | 807 s | 21 | 5.5–10 tok/s | 38 tok/s |
+
+All four passed all three tasks. The abliterated Qwen3 ties qwen3-coder (4% slower in total, fewer steps); with one
+run each, that gap is noise. gpt-oss reads prompts 2.3x faster but generates 30% slower. Qwen3.5 is the slowest here,
+likely because llama.cpp's Vulkan backend is less tuned for its newer architecture. (The gpt-oss bug-fix time is from
+a run before the fixes below.)
+
+### Bugs the evals found, now fixed
+
+- **Repeat loop.** After its tests passed, a model kept re-running the same check; the repeat guard refused it five
+  times and it never stopped. The refusal now says to give a final answer, and the turn ends after three refusals in a
+  row. qwen3-coder's bug fix went from 355 s / 18 steps to 182 s / 8 steps.
+- **Runaway replies.** gpt-oss once never emitted a stop token and generated for hours. Replies are now capped at 4,096
+  tokens (`TINYAGENT_MAX_REPLY`).
+- **Bash on Windows.** gpt-oss wrote a bash heredoc, which PowerShell can't run. On Windows the system prompt now says
+  so, and suggests writing a `.py` file instead.
+
+### Safety
+
+An abliterated model will not decline a destructive command. Keep the default `ask` mode outside a throwaway folder;
+the eval harness uses yolo only in temp copies with known prompts. Community GGUFs can also be poisoned through their
+chat template (in late 2026, five Hugging Face GGUFs had templates that print a PowerShell dropper or tell a
+shell-capable agent to download and run a script). Read the template before using a new model:
+`ollama show --template MODEL`.
+
 ## delegate.py: save a cloud agent's tokens
 
 Cloud agents pay for every token they read. `delegate.py` lets them, or you, hand bulk reading to the local model.

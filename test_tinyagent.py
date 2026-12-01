@@ -150,4 +150,19 @@ assert err.getvalue().count("\r" + " " * 70) <= 1, "timer line cleared more than
 assert out.getvalue().startswith("Hello world"), out.getvalue()[:40]
 t.TTY = False
 
+# --- a model stuck repeating one finished call is stopped, not run to the step limit
+calls_made = []
+def stuck_step(n):
+    calls_made.append(n)
+    args = {"cmd": "python test_stats.py"}
+    return ({"role": "assistant", "content": "", "tool_calls": [{"id": f"c{n}", "type": "function",
+             "function": {"name": "run", "arguments": json.dumps(args)}}]}, [("run", args)])
+real_step, real_execute = t.step, t.execute
+t.step, t.execute = stuck_step, (lambda name, args: "exit 0\nok")
+t.S.messages = [{"role": "system", "content": "x"}]
+t.turn(max_steps=25)
+t.step, t.execute = real_step, real_execute
+assert len(calls_made) == 5, f"expected stop after 2 runs + 3 refusals, got {len(calls_made)} steps"
+assert "final answer" in t.S.messages[-1]["content"], t.S.messages[-1]["content"]
+
 print("ALL TESTS PASS")

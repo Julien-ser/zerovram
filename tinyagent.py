@@ -22,10 +22,12 @@ MAX_OUT = int(os.environ.get("TINYAGENT_MAX_OUT", "6000"))  # chars per tool res
 HOME = Path(os.environ.get("TINYAGENT_HOME", str(Path.home() / ".tinyagent")))
 WIN = sys.platform == "win32"
 SHELL = "PowerShell" if WIN else "bash"
+# Cap one reply: a model that never emits a stop token (seen: gpt-oss-20b) otherwise generates for hours.
+MAX_REPLY = int(os.environ.get("TINYAGENT_MAX_REPLY", "4096"))
 
 PROVIDERS = {  # name -> (base url, default model, api-key env var)
     "ollama": (os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434"),
-               os.environ.get("TINYAGENT_MODEL", "qwen3-coder:30b"), None),
+               os.environ.get("TINYAGENT_MODEL", "huihui_ai/qwen3-abliterated:30b-a3b-instruct-2507-q4_K_M"), None),
     "openrouter": ("https://openrouter.ai/api/v1", os.environ.get("TINYAGENT_OPENROUTER_MODEL", "qwen/qwen3-coder"),
                    "OPENROUTER_API_KEY"),
     "openai": (os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1"),
@@ -315,7 +317,8 @@ def project_instructions(limit=int(os.environ.get("TINYAGENT_INSTR_CHARS", "2000
 
 
 def system_prompt():
-    return f"""You are tinyagent, a coding agent in the folder {ROOT} ({'Windows' if WIN else sys.platform}; `run` uses {SHELL}).
+    return f"""You are tinyagent, a coding agent in the folder {ROOT} ({'Windows' if WIN else sys.platform}; `run` uses {SHELL}).{'''
+- PowerShell is not bash: no heredocs (<<), no `&&`. For a Python snippet, write_file a .py file, then run it.''' if WIN else ''}
 - Explore before answering: find_files/grep to locate, then read_file. Never guess file contents.
 - Change code with edit_file, copying `old` exactly from read_file output. Use write_file only for new files or rewrites.
 - Building something new across several files: FIRST write PLAN.md with each file's job, the exact names that connect
@@ -423,13 +426,13 @@ def stream(msgs):
     if S.provider == "ollama":
         base = base if base.startswith("http") else "http://" + base
         body = {"model": S.model, "messages": to_ollama(msgs), "tools": TOOLS_NOW, "stream": True,
-                "options": {"num_ctx": S.ctx, "temperature": 0.2}}
+                "options": {"num_ctx": S.ctx, "temperature": 0.2, "num_predict": MAX_REPLY}}
         return ollama_events(http_lines(f"{base}/api/chat", body, {}))
     key = os.environ.get(key_env or "", "")
     if not key:
         raise RuntimeError(f"set {key_env} to use --provider {S.provider}")
     body = {"model": S.model, "messages": msgs, "tools": TOOLS_NOW, "stream": True, "temperature": 0.2,
-            "stream_options": {"include_usage": True}}
+            "max_tokens": MAX_REPLY, "stream_options": {"include_usage": True}}
     return openai_events(http_lines(f"{base}/chat/completions", body,
                                     {"Authorization": f"Bearer {key}", "X-Title": "tinyagent"}))
 
@@ -576,7 +579,7 @@ def execute(name, args):
 
 
 def turn(max_steps=int(os.environ.get("TINYAGENT_MAX_STEPS", "25"))):
-    recent = []
+    recent, refused = [], 0
     for n in range(1, max_steps + 1):
         maybe_compact()
         msg, calls = step(n)
@@ -587,8 +590,11 @@ def turn(max_steps=int(os.environ.get("TINYAGENT_MAX_STEPS", "25"))):
             sig = (name, json.dumps(args, sort_keys=True))
             info(f"  -> {name}({json.dumps(args)[:150]})")
             if recent.count(sig) >= 2:
-                out = "error: you already ran this exact call twice. Use the earlier result or try something different."
+                refused += 1
+                out = ("error: you already ran this exact call twice. Use the earlier result or try something different. "
+                       "If the task is done, reply with a short final answer and no tool call.")
             else:
+                refused = 0
                 out = execute(name, args)
             # Never let one result overflow the window: Ollama silently drops the start of the prompt when it does.
             budget = int((S.ctx * 0.8 - max(S.last_in, est_tokens(S.messages))) * 3)
@@ -598,6 +604,9 @@ def turn(max_steps=int(os.environ.get("TINYAGENT_MAX_STEPS", "25"))):
             recent.append(sig)
             info(f"     {out.splitlines()[0][:100] if out else '(empty)'}  [{len(out):,} chars]")
             S.messages.append({"role": "tool", "tool_call_id": tc["id"], "name": name, "content": out})
+        if refused >= 3:  # finished models (often after tests pass) loop on re-checking; stop instead of burning steps
+            info("  stopped: the model kept repeating calls it had already made.")
+            return
     info(f"  stopped after {max_steps} steps. Say 'continue' to keep going.")
 
 
