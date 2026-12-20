@@ -23,7 +23,8 @@ HOME = Path(os.environ.get("TINYAGENT_HOME", str(Path.home() / ".tinyagent")))
 WIN = sys.platform == "win32"
 SHELL = "PowerShell" if WIN else "bash"
 # Cap one reply: a model that never emits a stop token (seen: gpt-oss-20b) otherwise generates for hours.
-MAX_REPLY = int(os.environ.get("TINYAGENT_MAX_REPLY", "4096"))
+# 4096 was too small: a whole web page in one write_file got cut off mid-call. A cut reply is now recovered (see turn()).
+MAX_REPLY = int(os.environ.get("TINYAGENT_MAX_REPLY", "12288"))
 
 PROVIDERS = {  # name -> (base url, default model, api-key env var)
     "ollama": (os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434"),
@@ -47,6 +48,7 @@ class State:
     last_in = 0            # prompt tokens of the last call (from the server)
     session: Path = None
     calls_made = 0
+    cut = False            # the last reply hit MAX_REPLY
 
 
 S = State()
@@ -110,8 +112,8 @@ def show_diff(old: str, new: str, name: str, limit=60):
 
 def approve(tool, summary, preview=None):
     """Permission gate. Returns (allowed, reason)."""
-    risky = tool in ("run", "fetch_url")
-    if S.mode == "readonly" and tool in ("edit_file", "write_file", "run"):
+    risky = tool in ("run", "fetch_url", "browse")
+    if S.mode == "readonly" and tool in WRITE_TOOLS:
         return False, "blocked: read-only mode (user can switch with /mode)"
     if S.mode == "yolo" or tool in S.allow or (S.mode == "auto" and not risky):
         if preview:
@@ -223,6 +225,88 @@ def write_file(path, content):
     return f"wrote {rel(p)}"
 
 
+def append_file(path, content):
+    p = safe(path)
+    old, eol = read_text(p) if p.exists() else (None, "\r\n" if WIN else "\n")
+    ok, why = approve("append_file", f"append {len(content)} chars to {rel(p)}")
+    if not ok:
+        return why
+    S.undo.append((p, old, eol))
+    sep = "\n" if old and not old.endswith("\n") and not content.startswith("\n") else ""
+    joined = (old or "") + sep + content
+    write_text(p, joined, eol)
+    return f"appended to {rel(p)} (now {len(joined.splitlines())} lines)"
+
+
+# Elements a user can click: real controls, plus the outermost element showing a pointer cursor (div-buttons).
+CONTROLS_JS = r"""() => [...document.querySelectorAll('body *')]
+  .filter(e => e.offsetParent !== null && (e.matches('button,a,input,select,textarea,[onclick],[role=button]')
+     || (getComputedStyle(e).cursor === 'pointer' && getComputedStyle(e.parentElement).cursor !== 'pointer')))
+  .slice(0, 30).map(e => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '')
+     + (typeof e.className === 'string' && e.className.trim() ? '.' + e.className.trim().split(/\s+/).join('.') : '')
+     + ' "' + (e.innerText || e.value || e.placeholder || '').trim().slice(0, 30) + '"' + (e.disabled ? ' (disabled)' : ''))"""
+
+
+def browse(path, actions=None):
+    """Open a local page in headless Chromium, do the actions, report what a user would see."""
+    if re.match(r"https?://(localhost|127\.0\.0\.1)(:\d+)?(/|$)", path):
+        url = path
+    elif path.startswith("http"):
+        return "error: browse only opens local pages (a file in the workspace or localhost). Use fetch_url for the web."
+    else:
+        url = safe(path).as_uri()
+    if isinstance(actions, str):
+        actions = re.split(r"[\n;]", actions)
+    actions = [str(a).strip() for a in actions or [] if str(a).strip()]
+    ok, why = approve("browse", f"open {path} in a headless browser" + (f" and do {len(actions)} actions" if actions else ""))
+    if not ok:
+        return why
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return "error: browse needs Playwright: pip install playwright, then: python -m playwright install chromium"
+    errors, out = [], []
+    with sync_playwright() as pw:
+        b = pw.chromium.launch()
+        try:
+            page = b.new_page()
+            page.set_default_timeout(3000)
+            page.on("pageerror", lambda e: errors.append(f"JS error: {e}"))
+            page.on("console", lambda m: m.type == "error" and errors.append(f"console error: {m.text}"))
+            page.goto(url)
+
+            def seen(label):
+                text = re.sub(r"\n\s*\n+", "\n", page.inner_text("body")).strip()
+                out.append(f"--- {label}\nvisible text: {text[:700]}\nclickable: {', '.join(page.evaluate(CONTROLS_JS)) or 'none'}")
+
+            seen("page loaded")
+            for a in actions:
+                verb, _, rest = a.partition(" ")
+                try:
+                    if verb == "click":
+                        target = rest.strip().strip('"')
+                        loc = page.locator(target) if target[:1] in "#.[" else page.get_by_text(target, exact=True)
+                        loc.first.click()
+                    elif verb == "type":
+                        sel, _, text = rest.strip().partition(" ")
+                        page.locator(sel).first.fill(text)
+                    elif verb == "press":
+                        page.keyboard.press(rest.strip())
+                    elif verb == "wait":
+                        page.wait_for_timeout(min(int(rest or 300), 5000))
+                    else:
+                        out.append(f"--- {a}\nerror: unknown action. Use: click TEXT|#id, type #id TEXT, press KEY, wait MS")
+                        break
+                    page.wait_for_timeout(150)
+                    seen(a)
+                except Exception as e:
+                    out.append(f"--- {a}\nFAILED: {str(e).splitlines()[0][:200]}")
+                    break
+        finally:
+            b.close()
+    return "\n".join(out + (errors[:5] or ["no JS errors"]))
+
+
 def run(command, timeout=120):
     ok, why = approve("run", f"run `{command}`")
     if not ok:
@@ -279,7 +363,8 @@ def fetch_url(url):
     return body
 
 
-TOOLS = {f.__name__: f for f in (list_dir, find_files, grep, read_file, edit_file, write_file, run, fetch_url)}
+TOOLS = {f.__name__: f for f in (list_dir, find_files, grep, read_file, edit_file, write_file, append_file, run, fetch_url,
+                                  browse)}
 SPECS = [  # (name, description, {param: (type, description)}, required)
     ("list_dir", "List a folder.", {"path": ("string", "folder, default .")}, []),
     ("find_files", "Find files by name glob (case-insensitive), e.g. *.py or *readme*.",
@@ -292,16 +377,24 @@ SPECS = [  # (name, description, {param: (type, description)}, required)
     ("edit_file", "Replace an exact snippet in a file. Copy `old` exactly from read_file output, without the 'NN| ' prefix.",
      {"path": ("string", "file"), "old": ("string", "exact existing text"), "new": ("string", "replacement text"),
       "replace_all": ("boolean", "replace every occurrence")}, ["path", "old", "new"]),
-    ("write_file", "Create a new file or fully overwrite one.",
+    ("write_file", "Create a new file or fully overwrite one. Over ~150 lines: write the first part, then append_file the rest.",
      {"path": ("string", "file"), "content": ("string", "full content")}, ["path", "content"]),
+    ("append_file", "Add text to the end of a file (for writing a long file in parts).",
+     {"path": ("string", "file"), "content": ("string", "text to add")}, ["path", "content"]),
     ("run", f"Run a {SHELL} command in the workspace (tests, git, builds). Returns exit code and output.",
      {"command": ("string", "command line"), "timeout": ("integer", "seconds, default 120")}, ["command"]),
     ("fetch_url", "Fetch a web page or API as text (docs, issues).", {"url": ("string", "http(s) URL")}, ["url"]),
+    ("browse", "Test a web page like a user: open an HTML file (or localhost URL) in a headless browser, do actions in "
+     "order, and see the visible text, the clickable elements and JS errors after each one.",
+     {"path": ("string", "HTML file in the workspace, or http://localhost:PORT/..."),
+      "actions": ("array", 'e.g. ["click Start", "click #check", "type #answer hola", "press Enter", "wait 500"]; '
+                  "click takes visible text or a #id/.class selector")}, ["path"]),
 ]
 TOOL_SCHEMA = [{"type": "function", "function": {
     "name": n, "description": d,
     "parameters": {"type": "object", "required": req,
-                   "properties": {k: {"type": t, "description": v} for k, (t, v) in p.items()}}}}
+                   "properties": {k: {"type": t, "description": v, **({"items": {"type": "string"}} if t == "array" else {})}
+                                  for k, (t, v) in p.items()}}}}
     for n, d, p, req in SPECS]
 
 
@@ -325,7 +418,9 @@ def system_prompt():
   them (HTML ids, routes, event names, function signatures) and the key design decisions. Re-read PLAN.md before
   writing each file and use exactly those names. Your memory is short; PLAN.md is how the files stay consistent.
 - After changing code, verify it: run it or its tests. For a web UI, grep that every id, route and event name the JS
-  uses exists in the HTML and the server, and fix any mismatch before you finish.
+  uses exists in the HTML and the server, then use `browse` to go through every feature the way a user would
+  (click, type, press Enter) and read what appears. A feature you have not clicked through is not done.
+- Write a file longer than ~150 lines in parts: write_file the first part, then append_file the rest. One huge reply gets cut off.
 - Do only what the latest user message asks. Never delete or weaken tests to make them pass.
 - If a tool is blocked or the user denies it, stop and tell the user. Do not work around it.
 - To count, filter or aggregate data in files, write a short Python script and run it; do not read everything yourself.
@@ -372,6 +467,8 @@ def ollama_events(lines):
             yield "text", m["content"]
         for tc in m.get("tool_calls") or []:
             yield "call", (tc["function"]["name"], tc["function"].get("arguments") or {})
+        if d.get("done") and d.get("done_reason") == "length":
+            yield "cut", True
         if d.get("done"):
             yield "stats", {"in": d.get("prompt_eval_count", 0), "out": d.get("eval_count", 0),
                             "gen_s": d.get("eval_duration", 0) / 1e9}
@@ -394,6 +491,8 @@ def openai_events(lines):
             u = d["usage"]
             yield "stats", {"in": u.get("prompt_tokens", 0), "out": u.get("completion_tokens", 0), "gen_s": 0}
         for ch in d.get("choices") or []:
+            if ch.get("finish_reason") == "length":
+                yield "cut", True
             delta = ch.get("delta") or {}
             if delta.get("content"):
                 yield "text", delta["content"]
@@ -410,7 +509,7 @@ def openai_events(lines):
         yield "call", (s["name"], args)
 
 
-WRITE_TOOLS = {"edit_file", "write_file", "run"}
+WRITE_TOOLS = {"edit_file", "write_file", "append_file", "run"}
 
 
 def tool_schema():
@@ -515,6 +614,7 @@ def step(n):
     th = threading.Thread(target=ticker, args=(stop, label, t0), daemon=True)
     th.start()
     text, calls, stats, first = [], [], {}, None
+    S.cut = False
 
     def clear_ticker():
         # Erase the timer line exactly once, before any answer text is printed on that line.
@@ -540,6 +640,13 @@ def step(n):
                 calls.append(val)
             elif kind == "stats":
                 stats = val
+            elif kind == "cut":
+                S.cut = True
+    except RuntimeError as e:
+        # Ollama rejects a tool call whose JSON was cut off by num_predict (HTTP 500 "unexpected end of JSON input").
+        if not CUT_ERR.search(str(e)):
+            raise
+        S.cut = True
     finally:
         clear_ticker()
     full = "".join(text)
@@ -554,12 +661,20 @@ def step(n):
     gen = f", {stats['out'] / stats['gen_s']:.1f} tok/s" if stats.get("gen_s") else ""
     wait = f"first token {first - t0:.0f}s, " if first else ""
     info(f"  {label} {wait}total {time.time() - t0:.0f}s | {stats.get('in', '?')} tok in, {stats.get('out', '?')} out{gen}")
+    if S.cut:
+        calls = []  # a cut-off call has partial arguments: never run it
+        info(f"  {label} reply hit the {MAX_REPLY}-token limit and was cut off")
     msg = {"role": "assistant", "content": full}
     if calls:
         msg["tool_calls"] = [{"id": f"call_{S.calls_made + i}", "type": "function",
                               "function": {"name": nm, "arguments": json.dumps(a)}} for i, (nm, a) in enumerate(calls)]
         S.calls_made += len(calls)
     return msg, calls
+
+
+CUT_ERR = re.compile(r"invalid tool call arguments|unexpected end of JSON", re.I)
+CUT_NOTE = ("(tinyagent) Your last reply hit the {n}-token limit and was cut off, so nothing in it ran. "
+            "Write long files in parts: write_file the first ~150 lines, then append_file each further part.")
 
 
 def execute(name, args):
@@ -584,6 +699,10 @@ def turn(max_steps=int(os.environ.get("TINYAGENT_MAX_STEPS", "25"))):
         maybe_compact()
         msg, calls = step(n)
         S.messages.append(msg)
+        if S.cut:
+            S.cut = False
+            S.messages.append({"role": "user", "content": CUT_NOTE.format(n=MAX_REPLY)})
+            continue
         if not calls:
             return
         for tc, (name, args) in zip(msg["tool_calls"], calls):

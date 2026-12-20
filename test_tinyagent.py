@@ -165,4 +165,56 @@ t.step, t.execute = real_step, real_execute
 assert len(calls_made) == 5, f"expected stop after 2 runs + 3 refusals, got {len(calls_made)} steps"
 assert "final answer" in t.S.messages[-1]["content"], t.S.messages[-1]["content"]
 
+# --- append_file writes a long file in parts, and undo reverts each part
+assert t.write_file("big.txt", "part1").startswith("wrote")
+assert "now 2 lines" in t.append_file("big.txt", "part2\n")
+assert (d / "big.txt").read_text(encoding="utf-8").splitlines() == ["part1", "part2"]
+t.do_undo()
+assert (d / "big.txt").read_text(encoding="utf-8") == "part1"
+t.S.mode = "readonly"
+assert "read-only" in t.append_file("big.txt", "x")
+t.S.mode = "yolo"
+
+# --- a reply cut off by the token cap is recovered, not fatal (a whole web page in one write_file died at 4096)
+assert list(t.ollama_events([json.dumps({"done": True, "done_reason": "length", "eval_count": 5})]))[0] == ("cut", True)
+assert ("cut", True) in list(t.openai_events(['data: {"choices":[{"finish_reason":"length","delta":{}}]}', "data: [DONE]"]))
+replies = iter([
+    RuntimeError('HTTP 500 from http://127.0.0.1:11434/api/chat: {"error":"llama-server returned invalid tool call '
+                 'arguments for \\"write_file\\": unexpected end of JSON input"}'),
+    [("text", "done, wrote it in parts")]])
+def fake_stream(msgs):
+    r = next(replies)
+    if isinstance(r, Exception):
+        raise r
+    return iter(r)
+t.stream = fake_stream
+t.S.messages = [{"role": "system", "content": "x"}, {"role": "user", "content": "build a page"}]
+t.turn(max_steps=5)
+assert any("cut off" in m["content"] and m["role"] == "user" for m in t.S.messages), t.S.messages
+assert t.S.messages[-1]["content"] == "done, wrote it in parts"
+t.stream = lambda msgs: (_ for _ in ()).throw(RuntimeError("HTTP 404: model not found"))
+try:
+    t.turn(max_steps=2)
+    raise SystemExit("FAIL: unrelated server errors must still raise")
+except RuntimeError:
+    pass
+
+# --- browse: clicks like a user, lists what is clickable, reports JS errors, stays local
+(d / "page.html").write_text("""<p id=msg>start</p><div class=choice style="cursor:pointer" onclick="msg.textContent='picked'">house</div>
+<input id=answer><button id=go onclick="msg.textContent='you typed '+answer.value">Check</button>
+<script>setTimeout(() => { null.x }, 0)</script>""", encoding="utf-8")
+r = t.browse("page.html", ["click house", "type #answer hola", "click Check", "click Nope"])
+assert "picked" in r and "you typed hola" in r, r
+assert 'button#go "Check"' in r and 'div.choice "house"' in r, r
+assert "FAILED" in r.split("--- click Nope")[1], r
+assert "JS error" in r, r
+assert t.browse("page.html", "click house; click Check").count("--- ") == 3
+assert t.browse("https://example.com").startswith("error: browse only opens local pages")
+try:
+    t.browse("../outside.html")
+    raise SystemExit("FAIL: browse escaped the workspace")
+except ValueError:
+    pass
+assert {"browse", "append_file"} <= {x["function"]["name"] for x in t.TOOL_SCHEMA}
+
 print("ALL TESTS PASS")

@@ -1,0 +1,10 @@
+Build a small Duolingo-style Spanish lesson as ONE file, index.html (HTML, CSS and plain JavaScript; no libraries, no network). A hidden test will use it in a real browser, so use exactly these names:
+- window.LESSON: an array of exactly 8 questions, each {type, prompt, answer, choices}. 4 have type "choice": prompt is a Spanish word, answer is its English meaning, choices is 4 English words including the answer. 4 have type "type": prompt is an English word, answer is the Spanish word. At least one Spanish answer has an accent or ñ (for example "árbol" or "niño").
+- #prompt shows the current question's prompt. A choice question shows each choice as <button class="choice">. A type question shows <input id="answer">.
+- To answer: click a choice or type in #answer, then click button#check (pressing Enter in #answer also checks). Then #feedback shows "Correct!" or, if wrong, the right answer, and button#continue appears. Clicking #continue goes to the next question.
+- Typed answers ignore case, spaces at either end and accents: "ARBOL" is correct for "árbol".
+- 3 hearts. #hearts shows how many are left as a number. A wrong answer costs one heart. At 0 hearts show #out containing "Out of hearts" and button#retry, which restarts the lesson at question 1 with 3 hearts.
+- A progress bar: #progress-fill, whose width is the percent of questions answered.
+- +10 XP per correct answer. After the 8th question show #end with the XP earned in this lesson and the accuracy as a whole percent, for example "100%".
+- localStorage key "lingo" holds JSON {xp, streak, lastDay}, where lastDay is the local date as "YYYY-MM-DD". Add 10 to the saved xp after each correct answer. When a lesson is finished: if lastDay was yesterday, streak goes up by 1; if lastDay is today, streak stays the same; otherwise streak becomes 1. Then lastDay becomes today. #xp shows the saved total XP and #streak shows the streak.
+Test every feature in a browser before you finish.
