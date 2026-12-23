@@ -49,19 +49,23 @@ each); `kaggle/exam` gives the exam to both 4B models and the 30B, twice each.
 
 ## Exam before training (Kaggle, 2x T4, 2026-12-23)
 
-43 tasks, 2 tries each, 900 s limit. Nobody timed out.
+43 tasks, 2 tries each, 900 s limit. Only qwen3:4b hit it (8 runs).
 
-| Kind | qwen3:4b-instruct | qwen3-coder:30b |
-|---|---|---|
-| bug fix, 1 bug | 11/16 | 16/16 |
-| bug fix, 2 bugs | 5/12 | 11/12 |
-| bug fix, 3 bugs | 0/4 | 3/4 |
-| feature | 10/20 | 17/20 |
-| rename across files | 2/8 | 8/8 |
-| log counting (never trained on) | 0/12 | 9/12 |
-| XOR (never trained on) | 8/8 | 8/8 |
-| the 3 original tasks | 4/6 | 6/6 |
-| **Total** | **40/86** | **78/86** |
+| Kind | qwen3:4b | qwen3:4b-instruct | qwen3-coder:30b |
+|---|---|---|---|
+| bug fix, 1 bug | 11/16 | 11/16 | 16/16 |
+| bug fix, 2 bugs | 5/12 | 5/12 | 11/12 |
+| bug fix, 3 bugs | 2/4 | 0/4 | 3/4 |
+| feature | 16/20 | 10/20 | 17/20 |
+| rename across files | 2/8 | 2/8 | 8/8 |
+| log counting (never trained on) | 1/12 | 0/12 | 9/12 |
+| XOR (never trained on) | 4/8 | 8/8 | 8/8 |
+| the 3 original tasks | 5/6 | 4/6 | 6/6 |
+| **Total** | **46/86** | **40/86** | **78/86** |
+| Median tokens written per run | 10,636 | 754 | 921 |
 
-The 3 original tasks alone (4/6 vs 6/6) would have hidden most of this gap. `qwen3:4b` (the thinking version) failed to download in this
-run and is being rerun. XOR has no room to improve, so log counting is the only real test of whether training carries over to new work.
+qwen3:4b thinks out loud; the instruct version doesn't. All that thinking bought 6 more passes for 14 times the tokens, which on an iGPU means minutes
+of waiting per task. So the instruct version is the one to train: the target is the 30B's score at about the same length.
+
+The 3 original tasks alone (5/6 and 4/6 vs 6/6) would have hidden most of this gap. The instruct model already gets every XOR task, so log
+counting is the only real test of whether training carries over to new work.
