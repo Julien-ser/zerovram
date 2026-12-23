@@ -21,3 +21,28 @@ reports success without running the tests, once writing an invented flag. Those 
 
 Both models fit on the two T4s (the 30B used about 22 GB across them). These speeds are Kaggle GPU speeds, not Iris Xe speeds.
 Three tasks with three tries is a small exam: enough to show a big gap, not a small one.
+
+## Tasks (2026-12-23)
+
+`tasks/make_tasks.py` builds both sets. Every task was run: its check fails on the starting files and passes on the reference solution.
+
+| Set | Tasks | What's in it |
+|---|---|---|
+| train | 482 | bug fixes with 1 to 3 bugs (178), writing a function (150), decoding (40), CSV (35), renames across files (30), JSON (29), finding a value in a tree (20) |
+| exam | 40 + the 3 original tasks | bug fixes (16), writing a function (10), renames (4), log counting (6), XOR (4) |
+
+- Bug fixes, functions and renames come from [MBPP](https://github.com/google-research/google-research/tree/master/mbpp) (Google Research,
+  CC BY 4.0). The exam uses its test split, training uses the rest, and no function name or description appears in both.
+- Log counting and XOR are only in the exam, to see whether what it learned carries over to new kinds of work.
+- qwen3 has very likely seen MBPP before, so exam scores are for comparing models here, not a measure of coding ability in general.
+- The exam also goes to `qwen3:4b-instruct`, which doesn't think out loud. If that already does well, the fine-tune isn't what helped.
+
+The generator runs downloaded code, so run it with no network and no home folder. On Linux, from this folder:
+
+```bash
+bwrap --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev --tmpfs /tmp \
+  --ro-bind MBPP_DIR /mbpp --bind tasks /w --unshare-all --chdir /w python make_tasks.py /mbpp /w
+```
+
+`run_tasks.py` runs tinyagent on a task file and saves every session. `kaggle/collect` has the 30B solve the training tasks (up to 3 tries
+each); `kaggle/exam` gives the exam to both 4B models and the 30B, twice each.
