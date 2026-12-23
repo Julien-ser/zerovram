@@ -1,4 +1,4 @@
-"""Kaggle job (2x T4): the held-out exam before training. Both plain 4B models (one per GPU), then the 30B teacher."""
+"""Kaggle job (2x T4): the held-out exam. Small models one after the other on both GPUs, then optionally the 30B teacher."""
 import os, subprocess, time, urllib.request
 
 OUT = "/kaggle/working"
@@ -26,22 +26,22 @@ sh("(apt-get update -qq; apt-get install -y -qq zstd pciutils lshw) 2>&1 | tail 
 sh(f"git clone -q -b claude/distill-4b https://github.com/Julien-ser/zerovram /tmp/zv && cd /tmp/zv && git log --oneline -1 && git worktree add -q /tmp/agent {AGENT}", check=True)
 RUN = "cd /tmp && python /tmp/zv/distill/run_tasks.py /tmp/zv/distill/tasks/{split}.jsonl {model} --agent /tmp/agent/tinyagent.py --out {out}"
 
-import threading
-
 EXAM = " --evals /tmp/agent/evals/tasks --repeat 2 --timeout 900"
+SMALL = ["qwen3:4b"]   # version 1 also ran qwen3:4b-instruct and the teacher; its two parallel pulls into one folder broke this one
+TEACHER = None         # "qwen3-coder:30b"
 
 
-def small(gpu, port, model):
-    p = serve(port, CUDA_VISIBLE_DEVICES=str(gpu), OLLAMA_NUM_PARALLEL="2")
-    sh(f"OLLAMA_HOST=127.0.0.1:{port} ollama pull {model} >/dev/null 2>&1", check=True)
-    sh(RUN.format(split="exam", model=model, out=f"{OUT}/exam-{model.replace(':', '_')}.jsonl") + EXAM + f" --hosts 127.0.0.1:{port} --workers 2 --minutes 270")
-    p.terminate(); p.wait()
+def exam(model, hosts, workers, minutes):
+    sh(f"OLLAMA_HOST={hosts.split(',')[0]} ollama pull {model} >/dev/null 2>&1", check=True)
+    sh(RUN.format(split="exam", model=model, out=f"{OUT}/exam-{model.replace(':', '_')}.jsonl") + EXAM + f" --hosts {hosts} --workers {workers} --minutes {minutes}", check=True)
 
 
-ts = [threading.Thread(target=small, args=x) for x in ((0, 11434, "qwen3:4b"), (1, 11435, "qwen3:4b-instruct"))]
-[t.start() for t in ts]; [t.join() for t in ts]
-time.sleep(5)
-serve(11436, OLLAMA_NUM_PARALLEL="4")
-sh("OLLAMA_HOST=127.0.0.1:11436 ollama pull qwen3-coder:30b >/dev/null 2>&1", check=True)
-sh(RUN.format(split="exam", model="qwen3-coder:30b", out=f"{OUT}/exam-qwen3-coder_30b.jsonl") + EXAM + " --hosts 127.0.0.1:11436 --workers 4 --minutes 90")
+servers = [serve(11434 + g, CUDA_VISIBLE_DEVICES=str(g), OLLAMA_NUM_PARALLEL="2") for g in (0, 1)]
+for model in SMALL:      # one at a time, each spread over both GPUs
+    exam(model, "127.0.0.1:11434,127.0.0.1:11435", 4, 240)
+if TEACHER:
+    [p.terminate() for p in servers]; [p.wait() for p in servers]
+    time.sleep(5)
+    serve(11436, OLLAMA_NUM_PARALLEL="4")
+    exam(TEACHER, "127.0.0.1:11436", 4, 90)
 print("EXAM DONE", flush=True)

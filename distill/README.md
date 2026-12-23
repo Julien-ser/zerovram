@@ -46,3 +46,22 @@ bwrap --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlin
 
 `run_tasks.py` runs tinyagent on a task file and saves every session. `kaggle/collect` has the 30B solve the training tasks (up to 3 tries
 each); `kaggle/exam` gives the exam to both 4B models and the 30B, twice each.
+
+## Exam before training (Kaggle, 2x T4, 2026-12-23)
+
+43 tasks, 2 tries each, 900 s limit. Nobody timed out.
+
+| Kind | qwen3:4b-instruct | qwen3-coder:30b |
+|---|---|---|
+| bug fix, 1 bug | 11/16 | 16/16 |
+| bug fix, 2 bugs | 5/12 | 11/12 |
+| bug fix, 3 bugs | 0/4 | 3/4 |
+| feature | 10/20 | 17/20 |
+| rename across files | 2/8 | 8/8 |
+| log counting (never trained on) | 0/12 | 9/12 |
+| XOR (never trained on) | 8/8 | 8/8 |
+| the 3 original tasks | 4/6 | 6/6 |
+| **Total** | **40/86** | **78/86** |
+
+The 3 original tasks alone (4/6 vs 6/6) would have hidden most of this gap. `qwen3:4b` (the thinking version) failed to download in this
+run and is being rerun. XOR has no room to improve, so log counting is the only real test of whether training carries over to new work.
