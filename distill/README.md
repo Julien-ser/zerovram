@@ -69,3 +69,9 @@ of waiting per task. So the instruct version is the one to train: the target is 
 
 The 3 original tasks alone (5/6 and 4/6 vs 6/6) would have hidden most of this gap. The instruct model already gets every XOR task, so log
 counting is the only real test of whether training carries over to new work.
+
+## Training
+
+`prepare.py` keeps the shortest clean session per task: tests passed, no repeated calls, given tests untouched, last code edit was run.
+`train.py` LoRA-tunes `Qwen3-4B-Instruct-2507` on them (rank 16, 3 epochs, loss only on what the 30B wrote) and writes a Q4_K_M GGUF.
+`kaggle/train` runs both on Kaggle and then gives the result the exam above, with the stock model's own prompt template and settings.
