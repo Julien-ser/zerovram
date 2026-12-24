@@ -75,3 +75,25 @@ counting is the only real test of whether training carries over to new work.
 `prepare.py` keeps the shortest clean session per task: tests passed, no repeated calls, given tests untouched, last code edit was run.
 `train.py` LoRA-tunes `Qwen3-4B-Instruct-2507` on them (rank 16, 3 epochs, loss only on what the 30B wrote) and writes a Q4_K_M GGUF.
 `kaggle/train` runs both on Kaggle and then gives the result the exam above, with the stock model's own prompt template and settings.
+
+## Result (Kaggle, 2x T4, 2026-12-23)
+
+Same exam, same settings, 336 training sessions, 78 minutes of training on one T4.
+
+| Kind | before | **after** | 30B teacher |
+|---|---|---|---|
+| bug fix, 1 bug | 11/16 | **14/16** | 16/16 |
+| bug fix, 2 bugs | 5/12 | **8/12** | 11/12 |
+| bug fix, 3 bugs | 0/4 | **1/4** | 3/4 |
+| feature | 10/20 | **12/20** | 17/20 |
+| rename across files | 2/8 | **7/8** | 8/8 |
+| log counting (never trained on) | 0/12 | **7/12** | 9/12 |
+| XOR (never trained on) | 8/8 | **5/8** | 8/8 |
+| the 3 original tasks | 4/6 | **4/6** | 6/6 |
+| **Total** | **40/86** | **58/86** | **78/86** |
+| Median tokens written per run | 754 | 869 | 921 |
+
+- It closed about half the gap to the 30B while still writing short answers.
+- Log counting went from 0 to 7 of 12 without any log tasks in training, so some of what it learned carries over.
+- XOR got worse, and 5 runs hit the 900 s limit (none did before). Still open: why.
+- One training run and two tries per task, so a few points either way is noise. Speed on the Iris Xe isn't measured yet.
