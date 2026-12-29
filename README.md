@@ -128,6 +128,24 @@ Then open a new terminal in your project and run `aider`.
 
 To use a specific model, run `setup.ps1 -Model qwen2.5-coder:7b`.
 
+## Qwen4 35B-A3B (trial, not measured on the test laptop yet)
+
+```powershell
+python qwen4.py setup     # llama.cpp (31 MB) + model (about 29 GB), then a test load
+python qwen4.py bench     # speed, with the same prompt as bench.py
+python qwen4.py agent     # tinyagent on Qwen4
+python qwen4.py claude    # Claude Code's tools and the folder's skills, with Qwen4 as the model
+```
+
+Runs through llama.cpp instead of Ollama, because Qwen4's 11.5 GB lookup table can then stay on the SSD. The default is
+the 3-bit file, which needs about 17 GB in memory: Windows normally lets the iGPU use about half of the RAM.
+
+Expect writing to be a little slower than `qwen3-coder:30b`: others report
+[7.5 to 8.8 tok/s on Iris Xe](https://github.com/ggml-org/llama.cpp/issues/34069). It scored 81/86 against 77/86 on this
+repo's exam, but on a rented GPU with a larger 4-bit file.
+
+The server listens on this computer only and needs a private key, kept in `~/.zerovram/server.key`.
+
 ## Setup (Linux, untested)
 
 Set the same variables on the Ollama service, then restart it:
