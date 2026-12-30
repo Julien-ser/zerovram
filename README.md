@@ -150,13 +150,19 @@ The server listens on this computer only and needs a private key, kept in `~/.ze
 ```powershell
 python qwen4.py digest "C:\path\to\folder" --dry    # what would be read, and roughly how long
 python qwen4.py digest "C:\path\to\folder"          # notes go to "folder notes", next to it
+python qwen4.py digest "C:\path\to\stuff.zip"       # a zip works too, notes go to "stuff notes"
 python qwen4.py digest "C:\path\to\folder" --focus "what I learned about pricing"
 ```
 
 `digest.py` reads every file in small parts, writes a note per file, then combines them into `Overview.md`. This way the folder can
 be much bigger than what the model can hold at once. Stop it any time: the same command continues, and later runs only read new or
 changed files. The originals are never changed. The overview ends with a list, made by code, of every file read and every file left
-out with the reason. Expect about a minute per short file. Quality with the real model has not been measured yet.
+out with the reason. Expect about a minute per short file.
+
+Zips, also zips inside a folder, are unpacked into `~/.zerovram/unzipped` and that copy is deleted at the end. Password-locked zips, .7z and .rar are not
+opened: unzip those yourself and point it at the folder.
+
+First real run (5 study notes, Qwen4 on the test laptop): the overview was checked by hand against the notes and no wrong or made-up facts were found.
 
 ### Reading any document
 

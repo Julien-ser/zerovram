@@ -1,5 +1,5 @@
 """Run with the readers' Python, like test_totext.py. Uses a pretend model."""
-import os, sys, tempfile
+import io, os, sys, tempfile, zipfile
 from pathlib import Path
 
 T = Path(tempfile.mkdtemp()); os.environ["ZEROVRAM_HOME"] = str(T / "home")
@@ -42,6 +42,39 @@ d.combine(["y" * 30000] * 3, "T", 9, [])
 for bad in (src, T):
     try:
         run("--out", str(bad)); raise AssertionError("bad --out accepted")
+    except SystemExit:
+        pass
+
+# a zip as the target: names that try to escape, a zip in a zip, junk, secrets, a damaged one
+inner = io.BytesIO()
+with zipfile.ZipFile(inner, "w") as z:
+    z.writestr("deep.md", "Deep fact 444"); z.writestr("a.md", "Same name fact 555")
+zp = T / "Bundle.zip"
+with zipfile.ZipFile(zp, "w") as z:
+    z.writestr("docs/a.md", "Zip fact 666"); z.writestr("../../escape.md", "Escape fact 777"); z.writestr("docs/more.zip", inner.getvalue())
+    z.writestr("__MACOSX/._a.md", "junk"); z.writestr(".git/x.txt", "no"); z.writestr("passwords.txt", "KEY=2"); z.writestr("bad.zip", b"nope"); z.writestr("song.mp3", b"x")
+raw, listing = zp.read_bytes(), sorted(p.name for p in T.iterdir())
+
+
+def runzip(*args):
+    asked.clear(); sys.argv = ["digest", *args]; d.main()
+
+
+runzip(str(zp), "--dry"); assert not asked and sorted(p.name for p in T.iterdir()) == listing
+runzip(str(zp) + '"')  # the quote PowerShell leaves behind
+text, sent = (T / "Bundle notes" / "Overview.md").read_text(encoding="utf-8"), "\n".join(asked)
+assert "Files read (4)" in text and "docs/more.zip/deep.md" in text and all(f"fact {n}" in sent for n in (444, 555, 666, 777)) and "KEY=2" not in sent
+for lost in ("passwords.txt: looks", "bad.zip: could not be unzipped", "song.mp3: Sound"):
+    assert lost in text, lost
+assert "MACOSX" not in text and zp.read_bytes() == raw and not list(T.parent.glob("escape.md")) and not list((T / "home" / "unzipped").iterdir())
+runzip(str(zp)); assert len(asked) == 1  # nothing read twice
+(src / "in.zip").write_bytes(inner.getvalue()); run(); assert "in.zip/deep.md" in (out / "Overview.md").read_text(encoding="utf-8")
+room, d.MAX_UNZIPPED = d.MAX_UNZIPPED, 5
+runzip(str(src), "--parts", "2"); assert "too big for one run" in (out / "Overview.md").read_text(encoding="utf-8"); d.MAX_UNZIPPED = room
+(T / "broken.zip").write_bytes(b"nope")
+for bad in ("broken.zip", "missing.zip", "home/server.key"):
+    try:
+        runzip(str(T / bad)); raise AssertionError(bad)
     except SystemExit:
         pass
 print("ok")
