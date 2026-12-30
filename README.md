@@ -152,6 +152,7 @@ python qwen4.py digest "C:\path\to\folder" --dry    # what would be read, and ro
 python qwen4.py digest "C:\path\to\folder"          # notes go to "folder notes", next to it
 python qwen4.py digest "C:\path\to\stuff.zip"       # a zip works too, notes go to "stuff notes"
 python qwen4.py digest "C:\path\to\folder" --focus "what I learned about pricing"
+python qwen4.py digest "C:\path\to\dump.zip" --hours 4 --skip Photos "Old stuff"
 ```
 
 `digest.py` reads every file in small parts, writes a note per file, then combines them into `Overview.md`. This way the folder can
@@ -161,6 +162,11 @@ out with the reason. Expect about a minute per short file.
 
 Zips, also zips inside a folder, are unpacked into `~/.zerovram/unzipped` and that copy is deleted at the end. Password-locked zips, .7z and .rar are not
 opened: unzip those yourself and point it at the folder.
+
+Big dumps: installed packages, programs, caches and licence files are dropped by name. If what is left can't fit in `--hours` (default 8), the
+model picks the files worth reading from their names, documents are read before code, and it stops in time to write the overview. Run the same
+command again to read more. Everything left out is listed with the reason, in `Left out.md` when the list is long. `--all` turns the dropping
+and picking off. Not read: sound, video, old .doc/.ppt, .7z and .rar. How well the real model picks has not been measured yet.
 
 First real run (5 study notes, Qwen4 on the test laptop): the overview was checked by hand against the notes and no wrong or made-up facts were found.
 

@@ -77,4 +77,39 @@ for bad in ("broken.zip", "missing.zip", "home/server.key"):
         runzip(str(T / bad)); raise AssertionError(bad)
     except SystemExit:
         pass
+
+# a huge dump: junk dropped by name, then the model picks, then the clock stops it
+big = T / "dump.zip"
+with zipfile.ZipFile(big, "w") as z:
+    for i in range(400):
+        z.writestr(f"dump/Learning/note{i}.md", f"Lesson {i}"); z.writestr(f"dump/app/node_modules/p{i}/index.js", "x"); z.writestr(f"dump/app/src{i}.py", f"code {i}")
+    z.writestr("dump/node-v24.1.0-win-x64/README.md", "node"); z.writestr("dump/app/x.pyc", b"x"); z.writestr("dump/Mailbox/m.md", "private mail"); z.writestr("dump/sc_task_1/t.md", "ticket")
+made = T / "dump notes"; skip = ("--skip", "mailbox", "sc_task*", "--hours", "4")
+runzip(str(big), *skip, "--dry"); assert not asked and not made.exists()
+now = [1e9]; real_time = d.time.time; fake = d.ask
+
+
+def choosy(p, most):
+    asked.append(p)
+    if "numbered list" in p:
+        now[0] += 60
+        names = p.split("<files>")[1].splitlines()
+        return ", ".join(n.split(".")[0] for n in names if "note" in n and int(n.split("note")[1].split(".")[0]) % 4 == 0) or "none", False
+    now[0] += 200
+    return f"note {len(asked)}", False
+
+
+d.ask = choosy; d.time.time = lambda: now[0]
+runzip(str(big), *skip)
+first = [p for p in asked if "<document>" in p]; text = (made / "Overview.md").read_text(encoding="utf-8"); left = (made / "Left out.md").read_text(encoding="utf-8")
+assert 20 < len(first) < 80 and now[0] - 1e9 < 4.2 * 3600, (len(first), now[0] - 1e9)
+assert all("Lesson" in p for p in first) and not any(w in "\n".join(asked) for w in ("node_modules", "private mail", "ticket", "Mailbox", "node-v24"))
+assert "dump/app/node_modules/: installed" in left and "dump/Mailbox/: you asked" in left and "src7.py: the model judged" in left and d.LATER in left and "x x" not in text and "[[Left out]]" in text
+runzip(str(big), *skip)  # goes on with the rest, same choice, nothing twice
+second = [p for p in asked if "<document>" in p]
+assert second and not set(first) & set(second) and not any("numbered list" in p for p in asked)
+d.ask = lambda p, most: (asked.append(p) or "sorry, I can't", False)  # nonsense answer: keep the files
+now[0] = 1e9; files = {Path(f"{i}.md"): f"{i}.md" for i in range(200)}
+shop = T / "pick"; shop.mkdir(); assert len(d.pick(files, "", shop)[0]) == 200
+d.time.time, d.ask = real_time, fake
 print("ok")

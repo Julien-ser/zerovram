@@ -4,20 +4,33 @@
     python qwen4.py digest STUFF.zip                  # same for a zip, zips inside a folder or zip are opened too
     python qwen4.py digest FOLDER --dry               # only list what would be read, and how long it should take
     python qwen4.py digest FOLDER --focus "what I learned about pricing" --out OTHER_FOLDER
+    python qwen4.py digest STUFF.zip --hours 4 --skip Photos "Old stuff"
 
+Junk (installed packages, programs, caches) is dropped by name. If the rest can't fit in --hours, the model first picks the files
+worth reading from their names. When the time is up it writes the overview from what it has read so far.
 Every file gets its own short note, then all of those are combined into Overview.md. The originals are never changed.
 Stop it whenever you like: running it again continues, and only new or changed files are read.
-Overview.md ends with a list made by code, not by the model: every file, and anything that was not read and why.
+Overview.md ends with a list made by code, not by the model: every file, and anything that was not read and why ("Left out.md" if that is long).
 """
-import argparse, hashlib, json, os, re, shutil, sys, tempfile, time, urllib.error, urllib.request, zipfile
+import argparse, collections, fnmatch, hashlib, json, logging, os, re, shutil, sys, tempfile, time, urllib.error, urllib.request, warnings, zipfile
 from pathlib import Path, PurePosixPath
 
 import qwen4, totext
 
 PART = 36000        # characters per request, about 9,000 tokens
 READ, WRITE = 71.0, 8.8  # tokens a second measured on the test laptop
-SKIP_DIRS = {"node_modules", "site-packages", "__pycache__", "venv", "$RECYCLE.BIN", "__MACOSX"}
+EACH = 45           # seconds, the least a file takes
+PICTURE = 180       # seconds per picture, a guess until it is measured
+BATCH = 150         # file names per question when the model picks
+MOST_NAMES = 3000   # names it looks at, about a minute per batch
+JUNK_DIRS = ("node_modules", "site-packages", "__pycache__", "venv", "$recycle.bin", "bower_components", "node-v[0-9]*", "*.dist-info", "*.egg-info")
+JUNK_FILES = ("*.min.js", "*.min.css", "*.d.ts", "package-lock.json", "pnpm-lock.yaml", "license", "license.*", "licence", "licence.*", "copying", "notice", "py.typed")
+JUNK_KINDS = set((".pyc .pyo .pyd .map .dll .exe .so .dylib .lib .a .o .obj .pdb .class .jar .whl .bin .node .wasm .woff .woff2 .ttf .otf .eot .ico .cur "
+                  ".lock .db .sqlite .pack .idx .tmp .cache .msi .cab .iso .lnk").split())
+CODE = set((" .js .jsx .ts .tsx .mjs .cjs .py .css .scss .json .yaml .yml .conf .cfg .ini .toml .xml .svg .c .h .cpp .java .go .rs .cs .rb .php .sh .ps1 .bat .cmd .sql .log").split(" "))
+options = argparse.Namespace(skip=[], all=False)
 MAX_UNZIPPED = 5 * 1024 ** 3  # bytes from all zips in one run
+LATER = "no time left, run the same command again to read more"
 MAX_DEPTH = 3       # zips inside zips
 SECRET = ("credential", "secret", "password", "id_rsa", "id_ed25519")
 RULES = ("You write notes from documents. Use only facts in the text you are given, and keep names, dates and numbers exactly as written. "
@@ -40,12 +53,29 @@ def ask(prompt, most):
     return text, c.get("finish_reason") == "length"
 
 
+def like(name, patterns):
+    return any(fnmatch.fnmatchcase(name.lower(), p.lower()) for p in patterns)
+
+
 def why_not(name):
     """Reason to leave a file out, judged by its name only"""
     low, kind = name.lower(), Path(name).suffix.lower()
+    if like(name, options.skip):
+        return "you asked to skip it"
     if low.startswith(".env") or kind in (".key", ".pem", ".p12", ".kdbx") or any(s in low for s in SECRET):
         return "looks like a password or key file"
-    return "hidden file" if name.startswith(".") else totext.REFUSE.get(kind)
+    if name.startswith("."):
+        return "hidden file"
+    if not options.all and (kind in JUNK_KINDS or like(name, JUNK_FILES)):
+        return "program, cache or licence file"
+    return totext.REFUSE.get(kind)
+
+
+def why_not_dir(name):
+    """The same for a folder. "" means: leave it out without mentioning it"""
+    if name.startswith(".") and name != ".." or name == "__MACOSX":
+        return ""
+    return "you asked to skip it" if like(name, options.skip) else "installed packages or caches" if like(name, JUNK_DIRS) else None
 
 
 def junk(name):
@@ -56,7 +86,14 @@ def find(folder, out):
     """({file: name to show}, [(name, why not)])"""
     files, skipped = {}, []
     for top, dirs, names in os.walk(folder):
-        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in SKIP_DIRS and (Path(top) / d).resolve() != out)
+        keep = []
+        for d in sorted(dirs):
+            why = why_not_dir(d)
+            if why:
+                skipped.append(((Path(top) / d).relative_to(folder).as_posix() + "/", why))
+            elif why is None and (Path(top) / d).resolve() != out:
+                keep.append(d)
+        dirs[:] = keep
         for n in sorted(names):
             p = Path(top) / n; name = p.relative_to(folder).as_posix()
             if junk(n):
@@ -71,12 +108,17 @@ def find(folder, out):
 
 def unzip(path, label, tmp, room, depth=1):
     """Like find, for a zip. Files are saved under plain numbers, so a name inside the zip can never choose where they land."""
-    files, skipped = {}, []
+    files, skipped, dropped = {}, [], {}
     try:
         with zipfile.ZipFile(path) as z:
             for i in sorted(z.infolist(), key=lambda i: i.filename):
                 parts = PurePosixPath(i.filename.replace("\\", "/")).parts
-                if i.is_dir() or not parts or junk(parts[-1]) or any(d.startswith(".") and d != ".." or d in SKIP_DIRS for d in parts[:-1]):
+                if i.is_dir() or not parts or junk(parts[-1]):
+                    continue
+                bad = next(((n, w) for n, w in ((n, why_not_dir(d)) for n, d in enumerate(parts[:-1])) if w is not None), None)
+                if bad:
+                    if bad[1]:
+                        dropped[label + "/".join(parts[:bad[0] + 1]) + "/"] = bad[1]
                     continue
                 name = label + "/".join(parts)
                 why = ("a link to somewhere else" if i.external_attr >> 28 == 0xA else why_not(parts[-1]) or ("locked with a password, unzip it yourself first" if i.flag_bits & 1 else None)
@@ -93,7 +135,7 @@ def unzip(path, label, tmp, room, depth=1):
                 room[0] -= i.file_size; files[to] = name
     except (zipfile.BadZipFile, OSError) as e:
         return {}, [(label.rstrip("/"), f"could not be unzipped ({type(e).__name__})")]
-    return open_zips(files, skipped, tmp, room, depth + 1)
+    return open_zips(files, skipped + list(dropped.items()), tmp, room, depth + 1)
 
 
 def open_zips(files, skipped, tmp, room, depth=1):
@@ -110,26 +152,67 @@ def open_zips(files, skipped, tmp, room, depth=1):
     return done, skipped
 
 
-def plan(files, pictures):
-    """Convert everything that needs no model, to know the size of the job. [file, text, notes, pictures to look at], and failures"""
-    jobs, failed, real, seen = [], [], totext.look, {}
-    for f, name in files.items():
+def pick(files, focus, store):
+    """Too many files: the model chooses by name. Answers are kept, so continuing later uses the same choice."""
+    order = sorted(files.items(), key=lambda x: (x[0].suffix.lower() in CODE, x[1].count("/"), x[1]))
+    lost = [(n, "too many files, its name was not looked at (--skip some folders)") for _, n in order[MOST_NAMES:]]
+    order = sorted(order[:MOST_NAMES], key=lambda x: (x[0].suffix.lower() in CODE, x[1]))
+    cache = store / "picked.json"; known = {}
+    if cache.exists():
+        try:
+            known = json.loads(cache.read_text(encoding="utf-8"))
+        except ValueError:
+            pass
+    batches, chosen = [order[i:i + BATCH] for i in range(0, len(order), BATCH)], []
+    for n, batch in enumerate(batches):
+        prompt = (f"Below is a numbered list of files. Choose the ones worth reading for someone who wants notes on their own work and learning.{about(focus)}\n"
+                  "Good: notes, documents, reports, slides, guides, readmes of their own projects. Bad: installed packages, generated files, settings, logs, test data, templates.\n"
+                  "Judge only by name and folder. Answer with only the numbers, best first, separated by commas, at most 50. If none are worth reading answer: none\n\n<files>\n"
+                  + "\n".join(f"{i + 1}. {name[-160:]}" for i, (_, name) in enumerate(batch)) + "\n</files>")
+        h = hashlib.sha256(prompt.encode()).hexdigest()
+        if h not in known:
+            print(f"Choosing what to read, list {n + 1} of {len(batches)}...", flush=True)
+            known[h] = ask(prompt, 400)[0]
+            cache.write_text(json.dumps(known), encoding="utf-8")
+        got = [int(x) for x in re.findall(r"\d+", known[h])]
+        got = list(dict.fromkeys(x for x in got if 1 <= x <= len(batch)))[:50]
+        if not got and "none" not in known[h].lower():
+            got = range(1, len(batch) + 1)  # an answer that makes no sense must not lose files
+        chosen += [(batch[x - 1][0].suffix.lower() in CODE, at, *batch[x - 1]) for at, x in enumerate(got)]
+        lost += [(name, "the model judged it not worth reading, from its name") for i, (_, name) in enumerate(batch) if i + 1 not in got]
+    return {f: name for _, _, f, name in sorted(chosen, key=lambda c: c[:2])}, lost
+
+
+def plan(files, pictures, where, most):
+    """Convert everything that needs no model, to know the size of the job. [file, text, notes, pictures to look at, note file], and failures.
+    Files that already have a note are not converted again. Stops at `most` new ones."""
+    jobs, failed, look, say, seen, new = [], [], totext.look, totext.say, {}, 0
+    totext.say = lambda *_: None
+    for n, (f, name) in enumerate(files.items()):
+        if n and n % 100 == 0:
+            print(f"  {n} of {len(files)}...", flush=True)
         looks = []
         totext.look = lambda img: looks.append(1) or ""
         try:
             h = hashlib.sha256(f.read_bytes()).hexdigest()
             if h in seen:
                 failed.append((name, f"same content as {seen[h]}")); continue
+            dest = where(name, h)
+            if dest.exists():
+                seen[h] = name; jobs.append([f, "", [], 0, dest]); continue
+            if new >= most:
+                failed.append((name, LATER)); continue
             text, notes = totext.convert(f, None, pictures)
             if not text.strip() and not looks:
                 failed.append((name, "empty")); continue
-            seen[h] = name; jobs.append([f, text, notes, len(looks), h])
+            seen[h] = name; new += 1; jobs.append([f, text, notes, len(looks), dest])
         except SystemExit as e:
             failed.append((name, str(e)))
         except Exception as e:  # a locked or broken file must not stop the other ones
             failed.append((name, f"could not be opened ({type(e).__name__})"))
         finally:
-            totext.look = real
+            totext.look = look
+    totext.say = say
     return jobs, failed
 
 
@@ -182,6 +265,21 @@ def clock(s):
     return f"{s / 3600:.1f} hours" if s > 5400 else f"{max(1, round(s / 60))} minutes"
 
 
+def job_secs(j, limit):
+    return min(len(j[1]), limit * PART) / 4 / READ + (min(limit, len(split(j[1]))) or 1) * 300 / WRITE + j[3] * PICTURE
+
+
+def overview_secs(n):
+    size = n * 1800
+    return size * 1.3 / 4 / READ + (size // PART * 1500 + 2000) / WRITE
+
+
+def summary(skipped):
+    """How many files were left out for each reason"""
+    c = collections.Counter("same content as another file" if w.startswith("same content as") else w for _, w in skipped)
+    return [f"{n} x {w}" for w, n in c.most_common()]
+
+
 def front(tags, src):
     return f"---\ntags: [{tags}]\ncreated: {time.strftime('%Y-%m-%d')}\nstatus: draft\nsource: {json.dumps(src, ensure_ascii=False)}\n---\n\n"
 
@@ -190,7 +288,14 @@ def main():
     ap = argparse.ArgumentParser(prog="qwen4.py digest", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folder", help="a folder or a .zip"); ap.add_argument("--out", type=Path); ap.add_argument("--focus", default=""); ap.add_argument("--dry", action="store_true")
     ap.add_argument("--pictures", action="store_true", help="also read pictures inside Office files"); ap.add_argument("--parts", type=int, default=10, help="most parts of one file to read (a part is about 6,000 words)")
+    ap.add_argument("--hours", type=float, default=8, help="stop reading in time to finish after about this long (default 8)")
+    ap.add_argument("--skip", nargs="+", default=[], metavar="NAME", help="folder or file names to leave out, * works")
+    ap.add_argument("--all", action="store_true", help="also read what looks like junk, and don't let the model choose")
     a = ap.parse_args()
+    options.skip, options.all = a.skip, a.all
+    if a.hours <= 0 or a.parts < 1:
+        sys.exit("--hours and --parts must be more than 0")
+    warnings.filterwarnings("ignore"); logging.disable(logging.ERROR)  # hundreds of harmless lines about fonts and styles
     for s in (sys.stdout, sys.stderr):
         s.reconfigure(encoding="utf-8", errors="replace")
     folder = Path(a.folder.strip('"')).resolve()  # PowerShell leaves a quote behind after "C:\\my folder\\"
@@ -209,48 +314,80 @@ def main():
 
 
 def work(a, folder, zipped, out, tmp):
+    end = time.time() + a.hours * 3600
+    print("Opening it...", flush=True)
     room = [min(MAX_UNZIPPED, shutil.disk_usage(tmp).free // 2)]
     files, skipped = unzip(folder, "", tmp, room) if zipped else open_zips(*find(folder, out), tmp, room)
     if zipped and not files and skipped and not skipped[0][0]:
         sys.exit(f"{folder.name} {skipped[0][1]}")
+    store = out / "files"; rel = dict(files).get
+    if not a.dry and files:
+        store.mkdir(parents=True, exist_ok=True)
+    if not a.all and len(files) * EACH > a.hours * 3600:
+        print(f"{len(files)} files left after dropping junk, too many for {a.hours:g} hours.", flush=True)
+        if a.dry:
+            kinds = collections.Counter(f.suffix.lower() or "no ending" for f in files); tops = collections.Counter("/".join(n.split("/")[:-1][:2]) or "." for n in files.values())
+            print("In the real run the model first picks the ones worth reading, then reads until the time is up.")
+            print("Kinds: " + ", ".join(f"{k} {n}" for k, n in kinds.most_common(12)) + "\nBiggest folders (leave one out with --skip NAME):")
+            print("\n".join(f"  {n:6} {t}" for t, n in tops.most_common(15)) + "\nLeft out already:\n" + "\n".join("  " + x for x in summary(skipped)))
+            return
+        files, lost = pick(files, a.focus, store); skipped += lost
+        print(f"Picked {len(files)} files.", flush=True)
     print(f"Looking through {len(files)} files...", flush=True)
-    jobs, failed = plan(files, a.pictures); skipped += failed
-    rel = files.get
-    store = out / "files"; todo = []
-    for j in jobs:
-        tag = hashlib.sha256(f"{j[4]}|{a.focus}|{a.pictures}|{a.parts}".encode()).hexdigest()[:10]
-        safe = "__".join(PurePosixPath(re.sub(r'[<>:"|?*\x00-\x1f]', "_", rel(j[0]))).with_suffix("").parts)[-80:]
-        j.append(store / f"{safe}-{hashlib.sha256(rel(j[0]).encode()).hexdigest()[:4]}-{tag}.md")
-        if not j[5].exists():
-            todo.append(j)
-    parts = sum(min(a.parts, len(split(j[1])) or 1) for j in todo); looks = sum(j[3] for j in todo)
-    secs = sum(min(len(j[1]), a.parts * PART) for j in todo) / 4 / READ + parts * 300 / WRITE + len(jobs) * 300 / READ + 1200 / WRITE
-    print(f"{len(jobs)} files to use, {len(jobs) - len(todo)} already done, {len(skipped)} left out. About {clock(secs)}" + (f", plus {looks} pictures or scanned pages (time unknown)." if looks else "."))
+
+    def where(name, h):
+        tag = hashlib.sha256(f"{h}|{a.focus}|{a.pictures}|{a.parts}".encode()).hexdigest()[:10]
+        safe = "__".join(PurePosixPath(re.sub(r'[<>:"|?*\x00-\x1f]', "_", name)).with_suffix("").parts)[-80:]
+        return store / f"{safe}-{hashlib.sha256(name.encode()).hexdigest()[:4]}-{tag}.md"
+
+    jobs, failed = plan(files, a.pictures, where, max(1, int(a.hours * 3600 / EACH))); skipped += failed
+    todo = [j for j in jobs if not j[4].exists()]; looks = sum(j[3] for j in todo)
+    if not options.all:
+        todo.sort(key=lambda j: j[0].suffix.lower() in CODE)  # documents before code, in case time runs out
+    secs = sum(job_secs(j, a.parts) for j in todo) + overview_secs(len(jobs))
+    print(f"{len(jobs)} files to use, {len(jobs) - len(todo)} already done, {len(skipped)} left out. About {clock(secs)}" + (f", with {looks} pictures or scanned pages guessed at 3 minutes each." if looks else ".")
+          + (f" It stops reading in time to finish in about {a.hours:g} hours." if secs > a.hours * 3600 else ""))
     if a.dry:
-        for name, why in skipped:
-            print(f"  left out: {name}: {why}")
+        print("\n".join("  left out: " + x for x in ([f"{n}: {w}" for n, w in skipped] if len(skipped) <= 40 else summary(skipped))))
         return
     if not jobs:
         sys.exit("Nothing to read.")
-    store.mkdir(parents=True, exist_ok=True)
-    for i, (f, text, notes, look, _, dest) in enumerate(todo):
+    ready = len(jobs) - len(todo); late = []
+    for i, j in enumerate(todo):
+        f, text, notes, look, dest = j
+        if ready and time.time() + job_secs(j, a.parts) + overview_secs(ready + 1) > end:
+            late.append(j); continue  # a shorter one may still fit
         print(f"[{i + 1}/{len(todo)}] {rel(f)}", flush=True)
-        if look:
-            text, notes = totext.convert(f, None, a.pictures)
+        try:
+            if look:
+                text, notes = totext.convert(f, None, a.pictures)
+        except Exception as e:  # sys.exit still stops everything: that is the server being gone
+            skipped.append((rel(f), f"could not be opened ({type(e).__name__})")); jobs.remove(j); continue
         body, extra = note_for(rel(f), text, a.focus, a.parts)
         warn = "".join(f"> NOTE: {n}\n" for n in [*notes, *extra])
-        tmp = dest.with_suffix(".tmp"); tmp.write_text(front("reference", rel(f)) + f"# {PurePosixPath(rel(f)).name}\n\n{warn}\n{body}\n", encoding="utf-8"); tmp.replace(dest)
+        part = dest.with_suffix(".tmp"); part.write_text(front("reference", rel(f)) + f"# {PurePosixPath(rel(f)).name}\n\n{warn}\n{body}\n", encoding="utf-8"); part.replace(dest)
+        ready += 1
+    if late:
+        skipped += [(rel(j[0]), LATER) for j in late]; jobs = [j for j in jobs if j not in late]
+        print(f"Time is up, {len(late)} files not read yet. Run the same command again to read more.", flush=True)
+    if not jobs:
+        sys.exit("Nothing could be read.")
     print("Writing the overview...", flush=True)
-    made = [(j[0], j[5], j[5].read_text(encoding="utf-8").split("---\n\n", 1)[1]) for j in jobs]
+    made = [(j[0], j[4], j[4].read_text(encoding="utf-8").split("---\n\n", 1)[1]) for j in jobs]
     extra = []
     task = (f"Below are notes on {len(made)} documents from one folder. Write one overview of the whole folder.{about(a.focus)}\nSections: "
             "## Summary (one paragraph), ## Main themes (bullets grouped under ### headings), ## Key facts and dates, ## Conflicts and open questions (say \"None found\" if none). "
             "After each fact put its file name in brackets.")
     whole = combine([f"FILE: {rel(f)}\n{t}" for f, _, t in made], task, 2500, extra) if len(made) > 1 else ask(task + f"\n\n<notes>\nFILE: {rel(made[0][0])}\n{made[0][2]}\n</notes>", 2500)[0]
     lines = [f"- [[files/{d.stem}|{rel(f)}]]" + (" (partly read, see the note)" if "NOT read" in t or "Only the first" in t else "") for f, d, t in made]
-    lost = [f"- {name}: {why}" for name, why in skipped]
+    lost = [f"- {name}: {why}" for name, why in skipped]; more = out / "Left out.md"
+    if len(lost) > 100:
+        more.write_text(front("reference", folder.name) + f"# {folder.name}: left out\n\n" + "\n".join(lost) + "\n", encoding="utf-8")
+        lost = [f"- {x}" for x in summary(skipped)] + ["", "Every one of them is listed in [[Left out]]."]
+    else:
+        more.unlink(missing_ok=True)
     (out / "Overview.md").write_text(front("reference", folder.name) + f"# {folder.name}: overview\n\n> Written by a local model from {len(made)} files. Check important facts in the originals.\n" +
-                                     "".join(f"> NOTE: {n}\n" for n in extra) + f"\n{whole}\n\n## Files read ({len(made)})\n\n" + "\n".join(lines) + f"\n\n## Not read ({len(lost)})\n\n" + ("\n".join(lost) or "None") + "\n", encoding="utf-8")
+                                     "".join(f"> NOTE: {n}\n" for n in extra) + f"\n{whole}\n\n## Files read ({len(made)})\n\n" + "\n".join(lines) + f"\n\n## Not read ({len(skipped)})\n\n" + ("\n".join(lost) or "None") + "\n", encoding="utf-8")
     print(f"Done: {out / 'Overview.md'}")
 
 

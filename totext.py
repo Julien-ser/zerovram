@@ -22,6 +22,10 @@ ASK = ("Copy out all the text in this picture exactly, as Markdown, keeping tabl
        "If it is a photo, chart or drawing, then also describe what it shows in a few sentences.")
 
 
+def say(text):
+    print(text, file=sys.stderr, flush=True)
+
+
 def look(img):
     """Ask the local model what is in a picture."""
     from PIL import ImageOps
@@ -65,7 +69,7 @@ def pdf(path, pages):
                 if scans == MAX_SCANS:
                     skipped.append(i + 1); continue
                 scans += 1
-                print(f"Reading page {i + 1} as a picture...", file=sys.stderr, flush=True)
+                say(f"Reading page {i + 1} as a picture...")
                 text, how = look(p.to_image(resolution=150).original), " (read from a picture, may have mistakes)"
             parts.append(f"## Page {i + 1}{how}\n\n{text or '[empty page]'}")
             p.close()
@@ -80,7 +84,7 @@ def office(path, pictures):
         with zipfile.ZipFile(path) as z:
             media = [n for n in z.namelist() if "/media/" in n and Path(n).suffix.lower() in IMAGES]
             for n in media[:MAX_SCANS] if pictures else []:
-                print(f"Reading {n}...", file=sys.stderr, flush=True)
+                say(f"Reading {n}...")
                 text += f"\n\n## Picture {Path(n).name} (read from a picture, may have mistakes)\n\n{look(Image.open(io.BytesIO(z.read(n))))}"
         left = len(media) - (min(len(media), MAX_SCANS) if pictures else 0)
         if left:
