@@ -128,7 +128,7 @@ Then open a new terminal in your project and run `aider`.
 
 To use a specific model, run `setup.ps1 -Model qwen2.5-coder:7b`.
 
-## Qwen4 35B-A3B (trial, not measured on the test laptop yet)
+## Qwen4 35B-A3B (trial)
 
 ```powershell
 python qwen4.py setup     # llama.cpp (31 MB) + model (about 29 GB), then a test load
@@ -140,8 +140,7 @@ python qwen4.py claude    # Claude Code's tools and the folder's skills, with Qw
 Runs through llama.cpp instead of Ollama, because Qwen4's 11.5 GB lookup table can then stay on the SSD. The default is
 the 3-bit file, which needs about 17 GB in memory: Windows normally lets the iGPU use about half of the RAM.
 
-Expect writing to be a little slower than `qwen3-coder:30b`: others report
-[7.5 to 8.8 tok/s on Iris Xe](https://github.com/ggml-org/llama.cpp/issues/34069). It scored 81/86 against 77/86 on this
+On the test laptop: reading 71.0 tok/s, writing 8.8 (middle of 3 runs), 92 s to load. `qwen3-coder:30b` in Ollama did 67.0 and 9.8 (one run). It scored 81/86 against 77/86 on this
 repo's exam, but on a rented GPU with a larger 4-bit file.
 
 The server listens on this computer only and needs a private key, kept in `~/.zerovram/server.key`.
@@ -157,8 +156,8 @@ file by name. `totext.py` does the work: documents are converted by code, and on
 - Text read from a picture can have mistakes. Check numbers against the original.
 - The picture reader takes 0.9 GB of memory. If the model doesn't fit, add `--no-images`.
 
-Tests: `python test_qwen4.py`, and `test_totext.py` with the Python in `~/.zerovram/readers`. Picture reading and speed with the real
-model have not been measured yet.
+Tests: `python test_qwen4.py`, and `test_totext.py` with the Python in `~/.zerovram/readers`. Picture reading with the real
+model has not been measured yet.
 
 ## Setup (Linux, untested)
 
