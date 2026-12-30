@@ -146,6 +146,20 @@ repo's exam, but on a rented GPU with a larger 4-bit file.
 
 The server listens on this computer only and needs a private key, kept in `~/.zerovram/server.key`.
 
+### Reading any document
+
+`qwen4.py claude` can also read PDF, Word, PowerPoint, Excel, Outlook mail, EPUB, web pages, scans and photos. Just ask for the
+file by name. `totext.py` does the work: documents are converted by code, and only scans and pictures go through the model.
+
+- Everything happens on this computer. Sound and video are refused: the usual converter sends sound to Google.
+- The converted text stays in `~/.zerovram/text`, in plain form. Delete that folder's files after working on something private.
+- Pictures inside Office files are skipped unless you ask for them, and it says so. Scans are read 10 pages at a time.
+- Text read from a picture can have mistakes. Check numbers against the original.
+- The picture reader takes 0.9 GB of memory. If the model doesn't fit, add `--no-images`.
+
+Tests: `python test_qwen4.py`, and `test_totext.py` with the Python in `~/.zerovram/readers`. Picture reading and speed with the real
+model have not been measured yet.
+
 ## Setup (Linux, untested)
 
 Set the same variables on the Ollama service, then restart it:
