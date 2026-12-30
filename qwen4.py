@@ -5,6 +5,7 @@
     python qwen4.py agent [ARGS]     # tinyagent on Qwen4 (300-token prompt, the fast way)
     python qwen4.py claude [ARGS]    # Claude Code's tools and this folder's skills, with Qwen4 as the model.
                                      # Also reads PDF, Office files, scans and photos (totext.py)
+    python qwen4.py digest FOLDER    # read a whole folder, write a note per file and one overview (digest.py)
     python qwen4.py serve            # only the server: OpenAI and Anthropic style API on 127.0.0.1:9931
 
 Each command starts the server if it isn't running, and stops it again at the end if it started it.
@@ -183,7 +184,7 @@ def claude_env(ctx, env=os.environ):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("do", choices=["setup", "bench", "agent", "claude", "serve"])
+    ap.add_argument("do", choices=["setup", "bench", "agent", "claude", "digest", "serve"])
     ap.add_argument("--quant", default="UD-IQ3_XXS")
     ap.add_argument("--ctx", type=int, default=65536)
     ap.add_argument("--think", action="store_true", help="let it reason first: slower, sometimes better")
@@ -191,10 +192,13 @@ def main():
     ap.add_argument("--repo", default=REPO, help=argparse.SUPPRESS)
     a, rest = ap.parse_known_args()
     sys.stdout.reconfigure(line_buffering=True)
-    if rest and a.do not in ("agent", "claude"):
+    if rest and a.do not in ("agent", "claude", "digest"):
         ap.error("unknown: " + " ".join(rest))
-    if a.do in ("setup", "claude"):
+    if a.do in ("setup", "claude", "digest"):
         readers()
+    digest = [str(HOME / "readers" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")), str(HERE / "digest.py"), *rest]
+    if a.do == "digest" and (not rest or {"--dry", "-h", "--help"} & set(rest)):  # needs no model
+        sys.exit(subprocess.run(digest).returncode)
     server = start(a)
     code = 0
     if a.do in ("agent", "claude"):
@@ -207,6 +211,8 @@ def main():
         elif a.do == "agent":
             env = os.environ | {"OPENAI_BASE_URL": URL + "/v1", "OPENAI_API_KEY": key()}
             code = subprocess.run([sys.executable, str(HERE / "tinyagent.py"), "--provider", "openai", "--model", "qwen4", *rest], env=env).returncode
+        elif a.do == "digest":
+            code = subprocess.run(digest).returncode
         elif a.do == "claude":
             exe = shutil.which("claude") or sys.exit("Claude Code is not installed")
             # Only this folder's settings and skills, no MCP servers, core tools: every extra is more to read at ~70-120 tok/s

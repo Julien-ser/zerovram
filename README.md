@@ -145,6 +145,19 @@ repo's exam, but on a rented GPU with a larger 4-bit file.
 
 The server listens on this computer only and needs a private key, kept in `~/.zerovram/server.key`.
 
+### Reading a whole folder
+
+```powershell
+python qwen4.py digest "C:\path\to\folder" --dry    # what would be read, and roughly how long
+python qwen4.py digest "C:\path\to\folder"          # notes go to "folder notes", next to it
+python qwen4.py digest "C:\path\to\folder" --focus "what I learned about pricing"
+```
+
+`digest.py` reads every file in small parts, writes a note per file, then combines them into `Overview.md`. This way the folder can
+be much bigger than what the model can hold at once. Stop it any time: the same command continues, and later runs only read new or
+changed files. The originals are never changed. The overview ends with a list, made by code, of every file read and every file left
+out with the reason. Expect about a minute per short file. Quality with the real model has not been measured yet.
+
 ### Reading any document
 
 `qwen4.py claude` can also read PDF, Word, PowerPoint, Excel, Outlook mail, EPUB, web pages, scans and photos. Just ask for the
@@ -156,7 +169,7 @@ file by name. `totext.py` does the work: documents are converted by code, and on
 - Text read from a picture can have mistakes. Check numbers against the original.
 - The picture reader takes 0.9 GB of memory. If the model doesn't fit, add `--no-images`.
 
-Tests: `python test_qwen4.py`, and `test_totext.py` with the Python in `~/.zerovram/readers`. Picture reading with the real
+Tests: `python test_qwen4.py`, and `test_totext.py` and `test_digest.py` with the Python in `~/.zerovram/readers`. Picture reading with the real
 model has not been measured yet.
 
 ## Setup (Linux, untested)
