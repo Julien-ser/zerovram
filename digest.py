@@ -352,12 +352,15 @@ def work(a, folder, zipped, out, tmp):
         return
     if not jobs:
         sys.exit("Nothing to read.")
-    ready = len(jobs) - len(todo); late = []
+    ready = len(jobs) - len(todo); late = []; began = time.time(); guessed = 0
     for i, j in enumerate(todo):
         f, text, notes, look, dest = j
         if ready and time.time() + job_secs(j, a.parts) + overview_secs(ready + 1) > end:
             late.append(j); continue  # a shorter one may still fit
-        print(f"[{i + 1}/{len(todo)}] {rel(f)}", flush=True)
+        pace = (time.time() - began) / guessed if guessed > 300 else 1  # how far off the guesses have been so far
+        left = min(sum(job_secs(x, a.parts) for x in todo[i:]) * pace + overview_secs(len(jobs)), max(60, end - time.time()))
+        print(f"[{i + 1}/{len(todo)}] about {clock(left)} left, done around {time.strftime('%H:%M', time.localtime(time.time() + left))}: {rel(f)}", flush=True)
+        guessed += job_secs(j, a.parts)
         try:
             if look:
                 text, notes = totext.convert(f, None, a.pictures)
@@ -372,7 +375,7 @@ def work(a, folder, zipped, out, tmp):
         print(f"Time is up, {len(late)} files not read yet. Run the same command again to read more.", flush=True)
     if not jobs:
         sys.exit("Nothing could be read.")
-    print("Writing the overview...", flush=True)
+    print(f"Writing the overview, about {clock(overview_secs(len(jobs)))}...", flush=True)
     made = [(j[0], j[4], j[4].read_text(encoding="utf-8").split("---\n\n", 1)[1]) for j in jobs]
     extra = []
     task = (f"Below are notes on {len(made)} documents from one folder. Write one overview of the whole folder.{about(a.focus)}\nSections: "
