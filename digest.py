@@ -219,7 +219,8 @@ def work(a, folder, zipped, out, tmp):
     store = out / "files"; todo = []
     for j in jobs:
         tag = hashlib.sha256(f"{j[4]}|{a.focus}|{a.pictures}|{a.parts}".encode()).hexdigest()[:10]
-        j.append(store / f"{'__'.join(PurePosixPath(re.sub(r'[<>:"|?*\x00-\x1f]', '_', rel(j[0]))).with_suffix('').parts)[-80:]}-{hashlib.sha256(rel(j[0]).encode()).hexdigest()[:4]}-{tag}.md")
+        safe = "__".join(PurePosixPath(re.sub(r'[<>:"|?*\x00-\x1f]', "_", rel(j[0]))).with_suffix("").parts)[-80:]
+        j.append(store / f"{safe}-{hashlib.sha256(rel(j[0]).encode()).hexdigest()[:4]}-{tag}.md")
         if not j[5].exists():
             todo.append(j)
     parts = sum(min(a.parts, len(split(j[1])) or 1) for j in todo); looks = sum(j[3] for j in todo)
